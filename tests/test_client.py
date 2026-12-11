@@ -21,7 +21,7 @@ from pecan_mcp.client import (
 def clean_environment(monkeypatch):
     for key in (
         "PECAN_API_URL", "PECAN_API_USER", "PECAN_API_PASSWORD",
-        "PECAN_TIMEOUT_SECONDS", "PECAN_ALLOW_WRITES",
+        "PECAN_TIMEOUT_SECONDS", "PECAN_ALLOW_WRITES", "PECAN_CACHE_TTL_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
 

@@ -1,8 +1,9 @@
-# pecan-mcp
+# pecan-mcp v0.2.0
 
 An independent community MCP server for the [PEcAn](https://pecanproject.github.io/)
 REST API. It is not an official PEcAn component. Connect an MCP client to inspect
-models, sites, PFTs, inputs, workflows, status, and logs. Read-only by default.
+models, sites, PFTs, inputs, posteriors, workflows, status, and logs through 18 tools,
+read-only resources, and guided prompts. Read-only by default.
 PEcAn runs separately; this package does not install or modify it.
 
 ## Install and run
@@ -68,13 +69,39 @@ Streamable HTTP requires SDK 1.8.0 or newer, which the CLI checks at startup.
 | `pecan_search_pfts` | Read-only | Search plant functional types or retrieve one by ID. |
 | `pecan_search_inputs` | Read-only | Search input metadata by model, site, or format with pagination. |
 | `pecan_search_formats` | Read-only | Search file formats or retrieve one by ID. |
+| `pecan_search_posteriors` | Read-only | Search posterior records with pagination. |
+| `pecan_get_posterior` | Read-only | Download a posterior file as bounded safe text or a binary/size notice, not metadata. |
 | `pecan_list_workflows` | Read-only | List workflows filtered by model or site with pagination. |
 | `pecan_get_workflow` | Read-only | Combine workflow details with structured status stages. |
+| `pecan_diagnose_workflow` | Read-only | Combine workflow status, runs, files, and log excerpts into a diagnostic report. |
 | `pecan_read_workflow_file` | Read-only | Read a bounded UTF-8 file tail or return a binary/size notice. |
 | `pecan_list_runs` | Read-only | List runs, optionally belonging to one workflow. |
 | `pecan_get_run` | Read-only | Retrieve one run and its file metadata. |
-| `pecan_validate_workflow_config` | Read-only | Validate model, site, PFTs, and compatible meteorology against the API. |
+| `pecan_read_run_file` | Read-only | Read a bounded input/output run file tail or return a binary/size notice. |
+| `pecan_validate_workflow_config` | Read-only | Preflight a JSON dict, XML string, or server-local XML file against the API. |
 | `pecan_submit_workflow` | Write-guarded | Validate and submit JSON only when writes are explicitly enabled. |
+
+## Resources
+
+Resources are read-only views. Template parameters use the same ID and safe
+filename validation as the corresponding tools.
+
+| URI | Kind | Purpose |
+| --- | --- | --- |
+| `pecan://status` | Static resource | Check API health and authentication status. |
+| `pecan://workflows/{workflow_id}/status` | Resource template | Inspect structured status for a workflow. |
+| `pecan://workflows/{workflow_id}/file/{filename}` | Resource template | Read a bounded workflow file tail or a binary/size notice. |
+
+## Prompts
+
+Prompts return structured guidance as text for the client to follow. They do not
+automatically make live API calls or submit workflows.
+
+| Signature | Purpose |
+| --- | --- |
+| `diagnose_workflow(workflow_id: str)` | Guide read-only diagnosis using status, runs, files, and relevant logs. |
+| `compare_workflows(workflow_id_a: str, workflow_id_b: str)` | Guide comparison of two workflows' configuration, status, runs, and logs. |
+| `preflight_config(config_input: str)` | Guide JSON-object or XML preflight with `pecan_validate_workflow_config`, explaining errors and warnings without submitting. |
 
 ## Configuration
 
@@ -88,6 +115,7 @@ corresponding transport, host, and port environment variables.
 | `PECAN_API_USER` | Unset | Optional upstream HTTP Basic Auth username. |
 | `PECAN_API_PASSWORD` | Unset | Optional upstream HTTP Basic Auth password; provide both credentials together. |
 | `PECAN_TIMEOUT_SECONDS` | `30` | Finite positive timeout for upstream requests, in seconds. |
+| `PECAN_CACHE_TTL_SECONDS` | `60` | Finite nonnegative catalog-list GET cache lifetime in seconds; `0` disables caching. Workflow, run, status, and file requests are not cached. |
 | `PECAN_ALLOW_WRITES` | `false` | Only the exact, case-sensitive string `true` enables submission. |
 | `PECAN_MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http`; overridden by `--transport`. |
 | `PECAN_MCP_HOST` | `127.0.0.1` | HTTP bind address; overridden by `--host`. |
@@ -336,18 +364,45 @@ there if that is where the MCP client connects from.
 - Allowed API page sizes are 10, 20, 50, 100, and 500. Invalid limits fail clearly.
 - A 404 on a list/search route becomes an empty named list with `count: 0`.
   Detail and file 404s remain errors. Local caps report returned and total counts.
+- Only catalog-list GET endpoints `/api/models`, `/api/sites`, `/api/pfts`,
+  `/api/formats`, and `/api/availableModels` are cached (with or without a trailing
+  slash), using `PECAN_CACHE_TTL_SECONDS` (default 60 seconds, `0` disables caching).
+  Detail lookups, other lists, workflows, runs, health/status, and file downloads
+  always make fresh requests.
+- GET requests retry at most twice after short backoffs for `ConnectError`,
+  `TimeoutException`, or HTTP 502, 503, and 504. POST requests and HTTP 4xx
+  responses are never retried.
 - Workflow status exposes parsed stages and `overall_state`: `FINISHED`, `ERROR`,
   `RUNNING`, or `UNKNOWN`. Any `ERROR`, including a blank-stage row, overrides success.
+  `pecan_diagnose_workflow` composes read-only workflow, status, run, file, and log
+  calls into a report with `workflow_id`, `overall_state`, `failed_stage`, `stages`,
+  `run_count`, `files`, `log_excerpts`, `error_lines`, and `notes`. Partial upstream
+  failures are recorded in `notes`; a blank-stage error does not imply a named
+  failed stage.
 - File names must be safe single path components. Traversal, separators, encoded
   paths, and control characters are rejected. Downloads are bounded to 1 MiB;
   binary, non-UTF-8, or oversized files return a notice, not raw bytes.
-- Text tails default to 80 lines and are capped at 65,536 characters. Zero lines
-  returns empty text; negative counts fail.
+- `pecan_read_run_file` accepts `scope="input"` or `scope="output"` (default
+  `"output"`), `max_bytes=262144` (at most 1 MiB), and `tail_lines=200`.
+  Workflow file tails default to 80 lines. Text tails, including diagnostic log
+  excerpts, are capped at 65,536 characters. Zero lines returns empty text;
+  negative counts fail.
+- `pecan_get_posterior` reads the actual `/api/posteriors/{id}` file download,
+  returning bounded safe text or a binary/size notice, not posterior metadata.
+  The upstream API can return HTTP 400 when it finds multiple files for one
+  posterior; this is an API limitation.
+- `pecan_validate_workflow_config(config=...)` accepts a JSON dict, an XML string,
+  or a server-local `.xml` file path. XML files are limited to 1 MiB; DTDs and
+  entities are rejected. Malformed input returns structured validation errors
+  rather than a raw parser exception. A missing XML declaration produces a warning.
+  Paths are resolved in the MCP server process's filesystem: with a remote MCP
+  process, the path is on that server, not on the connecting workstation.
 - Preflight checks `model.id`, `run.site.id`, `pfts`, and `run.inputs.met.id` against
   the API. It warns if `nc_varfile_mode` is present because of the known upstream
   `workflow.R` bug. It does not guarantee an entire workflow will execute successfully.
-- Submission requires the exact `PECAN_ALLOW_WRITES=true` value and successful
-  preflight. Writes are never retried. Keep the gate disabled unless intentional.
+- Submission still accepts a JSON dict only, not an XML string or file path.
+  It requires the exact `PECAN_ALLOW_WRITES=true` value and successful preflight.
+  Writes are never retried. Keep the gate disabled unless intentional.
 - HTTP errors and logs do not disclose upstream bodies or credential-bearing URLs.
 
 ## Development
@@ -361,8 +416,11 @@ uv build
 
 Tests use mocked HTTP and require no running PEcAn service. CI runs Python 3.11,
 3.12, and 3.13 on Linux, macOS, and Windows. It does not submit live workflows.
-For a live smoke check, connect an MCP client with writes disabled, list all 14
-tools, then call `pecan_health` and inspect a known workflow's status and log.
+For a live smoke check, connect an MCP client with writes disabled and verify
+tool, resource/template, and prompt discovery. Read `pecan://status`, render
+`diagnose_workflow`, and diagnose known successful and failed workflows. The
+v0.2.0 acceptance run exercised these paths and XML preflight through the official
+SDK's stdio and Streamable HTTP clients without calling the submission tool.
 
 ## References
 

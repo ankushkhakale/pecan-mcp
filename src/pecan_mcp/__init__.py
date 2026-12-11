@@ -3,7 +3,10 @@
 from .client import PecanAPIError, PecanClient, validate_filename, validate_id, validate_limit
 from .parsers import parse_status_lines, tail_text
 
+__version__ = "0.2.0"
+
 __all__ = [
+    "__version__",
     "PecanAPIError",
     "PecanClient",
     "parse_status_lines",
