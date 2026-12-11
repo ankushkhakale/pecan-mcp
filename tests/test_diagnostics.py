@@ -76,6 +76,8 @@ async def test_partial_failures_keep_other_diagnostic_evidence():
     async with PecanClient(transport=diagnostic_transport(failures=failures)) as client:
         result = await diagnose_workflow(client, "6")
     assert result["overall_state"] == "ERROR"
+    assert result["workflow"] is None
+    assert any("Workflow details unavailable" in note for note in result["notes"])
     assert "workflow.Rout" in result["log_excerpts"]
     assert "rabbitmq.out" not in result["log_excerpts"]
     assert len(result["notes"]) >= 3
@@ -250,3 +252,215 @@ async def test_deep_xml_warning_scan_returns_structured_errors_without_recursion
     assert result["valid"] is False
     assert any(warning["field"] == "nc_varfile_mode" for warning in result["warnings"])
     assert {error["field"] for error in result["errors"]} >= {"model.id", "run.site.id"}
+
+
+def enhanced_transport(*, files=(), listing=(), runs=(), runs_status=200, responses=None, seen=None):
+    base = diagnostic_transport(state="finished")
+    responses = responses or {}
+
+    def respond(request):
+        if seen is not None:
+            seen.append(request)
+        path = request.url.path
+        if path in responses:
+            return responses[path]
+        if path == "/api/workflows/6":
+            return httpx.Response(200, json={
+                "id": "6", "name": "evidence", "model_id": "1", "files": list(files),
+            })
+        if path == "/api/workflows/6/files":
+            return httpx.Response(200, json={"file_names": list(listing)})
+        if path == "/api/runs/":
+            return httpx.Response(runs_status, json={"runs": list(runs)})
+        return base.handle_request(request)
+
+    return httpx.MockTransport(respond)
+
+
+async def test_workflow_metadata_survives_other_subcall_failures():
+    transport = enhanced_transport(responses={
+        "/api/workflows/6/status": httpx.Response(404),
+        "/api/workflows/6/files": httpx.Response(404),
+    })
+    async with PecanClient(transport=transport) as client:
+        report = await invoke(client, "pecan_diagnose_workflow", workflow_id="6")
+    assert report["workflow"] == {
+        "id": "6", "name": "evidence", "model_id": "1", "files": [],
+    }
+    assert report["overall_state"] == "UNKNOWN"
+    assert report["error_lines"]
+    assert any("status unavailable" in note for note in report["notes"])
+    assert any("file listing unavailable" in note for note in report["notes"])
+
+
+@pytest.mark.parametrize("from_details", [True, False])
+async def test_manifest_fallback_reads_whole_csv_without_replacing_api_count(from_details):
+    rows = [
+        f'ENS-{index:05d}-676,10,{index},"trees, mixed",NA,NA,ensemble'
+        for index in range(1, 86)
+    ]
+    manifest = "run_id,site_id,ens_num,pft_name,trait,quantile,type\n" + "\n".join(rows)
+    seen = []
+    transport = enhanced_transport(
+        files=["runs_manifest.csv"] if from_details else [],
+        listing=[] if from_details else ["runs_manifest.csv"],
+        responses={"/api/workflows/6/file/runs_manifest.csv": httpx.Response(200, text=manifest)},
+        seen=seen,
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await invoke(client, "pecan_diagnose_workflow", workflow_id="6", tail_lines=1)
+    assert report["run_count"] == 0
+    assert report["runs"] == []
+    assert report["manifest_run_count"] == 85
+    assert report["manifest_runs"][0] == {
+        "run_id": "ENS-00001-676", "site_id": "10", "ens_num": "1",
+        "pft_name": "trees, mixed", "trait": "NA", "quantile": "NA", "type": "ensemble",
+    }
+    assert report["manifest_runs"][-1]["run_id"] == "ENS-00085-676"
+    assert any("API returned no runs" in note and "85" in note for note in report["notes"])
+    assert sum(request.url.path.endswith("/file/runs_manifest.csv") for request in seen) == 1
+
+
+@pytest.mark.parametrize("manifest,malformed", [
+    ("", False),
+    ("run_id,site_id\n", False),
+    ('run_id,site_id\n"private-malformed-row,10\n', True),
+])
+async def test_empty_or_malformed_manifest_is_not_fabricated_run_evidence(manifest, malformed):
+    transport = enhanced_transport(
+        files=["runs_manifest.csv"],
+        responses={"/api/workflows/6/file/runs_manifest.csv": httpx.Response(200, text=manifest)},
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["run_count"] == 0
+    assert report["manifest_run_count"] == 0
+    assert report["manifest_runs"] == []
+    assert report["overall_state"] == "FINISHED"
+    if malformed:
+        assert report["notes"]
+        assert "private-malformed-row" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("listed,runs,status,expected_count", [
+    (True, [{"id": "7", "workflow_id": "6"}], 200, 1),
+    (True, [], 401, None),
+    (False, [], 200, 0),
+])
+async def test_manifest_is_not_fetched_without_known_empty_api_runs(listed, runs, status, expected_count):
+    seen = []
+    transport = enhanced_transport(
+        files=["runs_manifest.csv"] if listed else [],
+        runs=runs, runs_status=status, seen=seen,
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["run_count"] == expected_count
+    assert report["runs"] == runs
+    assert report["manifest_runs"] == []
+    assert report["manifest_run_count"] is None
+    assert not any(request.url.path.endswith("/file/runs_manifest.csv") for request in seen)
+
+
+@pytest.mark.parametrize("filename", ["pecan.xml", "runs_manifest.csv"])
+@pytest.mark.parametrize("kind", ["binary", "oversize", "missing"])
+async def test_diagnostic_evidence_file_failures_are_notes(filename, kind):
+    if kind == "binary":
+        response = httpx.Response(200, content=b"\x00private-binary-evidence")
+        expected_note = "Binary"
+    elif kind == "oversize":
+        response = httpx.Response(200, content=b"not read", headers={
+            "content-length": str(MAX_FILE_BYTES + 1),
+        })
+        expected_note = "1 MiB"
+    else:
+        response = httpx.Response(404, text="private-response-evidence")
+        expected_note = "404"
+    transport = enhanced_transport(
+        files=[filename], responses={f"/api/workflows/6/file/{filename}": response},
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["config_summary"] is None
+    assert report["manifest_run_count"] is None
+    assert report["manifest_runs"] == []
+    assert report["overall_state"] == "FINISHED"
+    assert report["error_lines"]
+    assert any(filename in note and expected_note in note for note in report["notes"])
+    assert "private-binary-evidence" not in json.dumps(report)
+    assert "private-response-evidence" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("mode_xml,expected_mode", [
+    ("", None), ("<nc_varfile_mode/>", ""),
+    ("<nc_varfile_mode> paired </nc_varfile_mode>", "paired"),
+])
+async def test_config_summary_is_allowlisted_and_needs_no_catalog_calls(mode_xml, expected_mode):
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?><pecan>'
+        "<model><id> 1 </id><type> ED2 </type></model>"
+        "<run><site><id> 10 </id><name> Forest </name></site>"
+        "<start.date>2001-01-01</start.date><end.date>2002-01-01</end.date></run>"
+        "<pfts><pft><name> trees </name></pft><pft><name> grass </name></pft></pfts>"
+        "<ensemble><size> 005 </size><variable> NPP </variable></ensemble>"
+        "<host><name> worker </name></host>"
+        "<database><password>private-config-value</password><host>private-db-host</host></database>"
+        f"{mode_xml}</pecan>"
+    )
+    seen = []
+    transport = enhanced_transport(
+        files=["pecan.xml"], seen=seen,
+        responses={"/api/workflows/6/file/pecan.xml": httpx.Response(200, text=xml)},
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await invoke(client, "pecan_diagnose_workflow", workflow_id="6", tail_lines=1)
+    assert report["config_summary"] == {
+        "model_id": "1", "model_type": "ED2", "site_id": "10", "site_name": "Forest",
+        "pfts": ["trees", "grass"], "ensemble_size": "005", "ensemble_variable": "NPP",
+        "start_date": "2001-01-01", "end_date": "2002-01-01", "host_name": "worker",
+        "nc_varfile_mode": expected_mode,
+    }
+    assert any("workflow.R" in note and "nc_varfile_mode" in note for note in report["notes"]) == bool(mode_xml)
+    assert not any(request.url.path.startswith(("/api/models", "/api/sites", "/api/pfts")) for request in seen)
+    assert "private-config-value" not in json.dumps(report)
+    assert "private-db-host" not in json.dumps(report)
+
+
+async def test_malformed_xml_summary_keeps_status_and_logs():
+    transport = enhanced_transport(
+        files=["pecan.xml"],
+        responses={"/api/workflows/6/file/pecan.xml": httpx.Response(
+            200, text="<pecan><private-xml-value></pecan>",
+        )},
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["config_summary"] is None
+    assert report["overall_state"] == "FINISHED"
+    assert report["error_lines"]
+    assert report["notes"]
+    assert "private-xml-value" not in json.dumps(report)
+
+
+async def test_unlisted_xml_is_not_probed_and_summary_is_unknown():
+    seen = []
+    async with PecanClient(transport=enhanced_transport(seen=seen)) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["config_summary"] is None
+    assert not any(request.url.path.endswith("/file/pecan.xml") for request in seen)
+
+
+async def test_sparse_xml_summary_does_not_resolve_missing_fields_from_catalogs():
+    seen = []
+    transport = enhanced_transport(
+        files=["pecan.xml"], seen=seen,
+        responses={"/api/workflows/6/file/pecan.xml": httpx.Response(200, text="<pecan/>")},
+    )
+    async with PecanClient(transport=transport) as client:
+        report = await diagnose_workflow(client, "6")
+    assert report["config_summary"] == {
+        "model_id": None, "model_type": None, "site_id": None, "site_name": None,
+        "pfts": [], "ensemble_size": None, "ensemble_variable": None,
+        "start_date": None, "end_date": None, "host_name": None, "nc_varfile_mode": None,
+    }
+    assert not any(request.url.path.startswith(("/api/models", "/api/sites", "/api/pfts")) for request in seen)

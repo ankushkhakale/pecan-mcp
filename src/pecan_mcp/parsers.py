@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 from typing import Any
 
 MAX_TAIL_CHARACTERS = 65_536
+MAX_MANIFEST_BYTES = 1_048_576
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}")
 _STATES = frozenset({"DONE", "ERROR", "SKIPPED", "RUNNING", "UNKNOWN"})
 _TRUNCATION_NOTICE = "[Log excerpt truncated to 65,536 characters.]\n"
@@ -58,6 +61,90 @@ def parse_status_lines(lines: list[str]) -> dict[str, Any]:
     else:
         overall = "UNKNOWN"
     return {"stages": stages, "overall_state": overall}
+
+
+def _check_manifest_quotes(text: str) -> None:
+    """Reject quotes inside unquoted fields, which csv strict mode permits."""
+    state = "start"
+    for character in text:
+        if state == "quoted":
+            if character == '"':
+                state = "closed"
+        elif state == "closed":
+            if character == '"':
+                state = "quoted"
+            elif character == "," or character in "\r\n":
+                state = "start"
+            else:
+                raise csv.Error("Invalid character after a quoted field")
+        elif character == '"':
+            if state != "start":
+                raise csv.Error("Quote inside an unquoted field")
+            state = "quoted"
+        elif character == "," or character in "\r\n":
+            state = "start"
+        elif character != " " or state != "start":
+            state = "unquoted"
+    if state == "quoted":
+        raise csv.Error("Unclosed quoted field")
+
+
+def parse_runs_manifest(text: str) -> dict[str, Any]:
+    """Parse a complete, bounded runs_manifest.csv without interpreting values.
+
+    IDs and all other values remain strings. Invalid input discards every row,
+    so a partial parse never masquerades as an accurate manifest run count.
+    Notes contain no source values, paths, or parser exception details.
+    """
+    def empty(note: str) -> dict[str, Any]:
+        return {"manifest_runs": [], "manifest_run_count": 0, "notes": [note]}
+
+    if not isinstance(text, str):
+        return empty("The runs manifest must be UTF-8 CSV text.")
+    try:
+        if len(text) > MAX_MANIFEST_BYTES or len(text.encode("utf-8")) > MAX_MANIFEST_BYTES:
+            return empty("The runs manifest exceeds the 1 MiB size limit; no rows were counted.")
+    except UnicodeError:
+        return empty("The runs manifest must be UTF-8 CSV text.")
+
+    text = text.lstrip(" \t\r\n").removeprefix("\ufeff").lstrip(" \t\r\n")
+    if not text:
+        return empty("The runs manifest is empty; no rows were found.")
+    try:
+        _check_manifest_quotes(text)
+        reader = csv.DictReader(io.StringIO(text, newline=""), strict=True, skipinitialspace=True)
+        headers = reader.fieldnames
+        if not headers:
+            return empty("The runs manifest is missing its CSV header.")
+        headers = [header.strip() for header in headers]
+        if any(not header for header in headers) or len(set(headers)) != len(headers):
+            return empty("The runs manifest has blank or duplicate CSV headers; no rows were counted.")
+        if "run_id" not in headers:
+            return empty("The runs manifest is missing the run_id header; no rows were counted.")
+        reader.fieldnames = headers
+        runs: list[dict[str, str]] = []
+        for row in reader:
+            # DictReader already skips empty physical lines. Also ignore rows
+            # containing only whitespace or empty cells, including short rows.
+            values = [
+                item
+                for value in row.values()
+                for item in (value if isinstance(value, list) else [value])
+            ]
+            if not any(value is not None and value.strip() for value in values):
+                continue
+            if None in row or any(value is None for value in row.values()):
+                return empty("The runs manifest has inconsistent CSV row widths; no rows were counted.")
+            if not row["run_id"].strip():
+                return empty("The runs manifest has a blank run_id; no rows were counted.")
+            runs.append(row)
+    except csv.Error:
+        return empty("The runs manifest contains malformed CSV or an oversized field; no rows were counted.")
+    return {
+        "manifest_runs": runs,
+        "manifest_run_count": len(runs),
+        "notes": [] if runs else ["The runs manifest contains a header but no run rows."],
+    }
 
 
 def tail_text(text: str, tail_lines: int) -> str:

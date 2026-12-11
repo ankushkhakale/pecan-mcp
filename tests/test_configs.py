@@ -123,6 +123,7 @@ def test_xml_file_without_declaration_warns(tmp_path):
 
 def test_xml_paths_expand_user_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     (tmp_path / "workflow.xml").write_text(DECLARATION + "<pecan/>", encoding="utf-8")
     assert parse_config_input("~/workflow.xml") == ({}, [])
 

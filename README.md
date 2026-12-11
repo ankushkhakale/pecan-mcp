@@ -1,8 +1,8 @@
-# pecan-mcp v0.2.0
+# pecan-mcp v0.3.0
 
 An independent community MCP server for the [PEcAn](https://pecanproject.github.io/)
 REST API. It is not an official PEcAn component. Connect an MCP client to inspect
-models, sites, PFTs, inputs, posteriors, workflows, status, and logs through 18 tools,
+models, sites, PFTs, inputs, posteriors, workflows, status, and logs through 19 tools,
 read-only resources, and guided prompts. Read-only by default.
 PEcAn runs separately; this package does not install or modify it.
 
@@ -73,13 +73,45 @@ Streamable HTTP requires SDK 1.8.0 or newer, which the CLI checks at startup.
 | `pecan_get_posterior` | Read-only | Download a posterior file as bounded safe text or a binary/size notice, not metadata. |
 | `pecan_list_workflows` | Read-only | List workflows filtered by model or site with pagination. |
 | `pecan_get_workflow` | Read-only | Combine workflow details with structured status stages. |
-| `pecan_diagnose_workflow` | Read-only | Combine workflow status, runs, files, and log excerpts into a diagnostic report. |
+| `pecan_diagnose_workflow` | Read-only | Return metadata, STATUS, XML config summary, API/manifest runs, files, and error excerpts in one call. |
+| `pecan_compare_workflows` | Read-only | Diagnose two workflows concurrently and return compact config, stage, and file differences. |
 | `pecan_read_workflow_file` | Read-only | Read a bounded UTF-8 file tail or return a binary/size notice. |
 | `pecan_list_runs` | Read-only | List runs, optionally belonging to one workflow. |
 | `pecan_get_run` | Read-only | Retrieve one run and its file metadata. |
 | `pecan_read_run_file` | Read-only | Read a bounded input/output run file tail or return a binary/size notice. |
 | `pecan_validate_workflow_config` | Read-only | Preflight a JSON dict, XML string, or server-local XML file against the API. |
 | `pecan_submit_workflow` | Write-guarded | Validate and submit JSON only when writes are explicitly enabled. |
+
+### Single-call diagnosis and comparison
+
+Call `pecan_diagnose_workflow(workflow_id, tail_lines=80)` before fetching
+individual files. It returns workflow metadata in `workflow`, parsed `stages`,
+`overall_state`, `failed_stage`, API `runs` and `run_count`, file names, bounded
+log excerpts, extracted error lines, and partial-error `notes`.
+
+When the API returns zero runs and the file list includes `runs_manifest.csv`,
+diagnosis reads the bounded CSV automatically. `manifest_runs` preserves its
+string-valued records, including nonnumeric run IDs; `manifest_run_count` reports
+their count without changing the API's `run_count`. A note explains discrepancies.
+An unread manifest has a null count; empty or malformed CSV has count zero with a
+note. No CSV content is executed.
+
+When listed, `pecan.xml` is read and parsed into `config_summary`: `model_id`,
+`model_type`, `site_id`, `site_name`, `pfts`, `ensemble_size`, `ensemble_variable`,
+`start_date`, `end_date`, `host_name`, and `nc_varfile_mode`. Scalar values retain
+their XML text; missing scalars are null and PFT names are a list. The summary
+omits database credentials and unrelated settings. A present `nc_varfile_mode`
+adds a note about the known `workflow.R` variable reference bug. Missing, binary,
+oversized, or malformed files produce notes rather than discarding other evidence.
+
+Call `pecan_compare_workflows(workflow_id_a, workflow_id_b, tail_lines=40)` for a
+single comparison response. It contains compact `workflow_a` and `workflow_b`
+summaries, `config_diffs` with differing fields and their `a`/`b` values,
+`stage_diffs` for changed or missing stage states, and `file_diffs` with
+`files_only_in_a` and `files_only_in_b`. Repeated stages are matched by name and
+occurrence; different timestamps alone are not a stage-state difference.
+Notes retain each workflow's partial errors. Missing evidence is not proof of a
+configuration change or of zero runs.
 
 ## Resources
 
@@ -100,7 +132,7 @@ automatically make live API calls or submit workflows.
 | Signature | Purpose |
 | --- | --- |
 | `diagnose_workflow(workflow_id: str)` | Guide read-only diagnosis using status, runs, files, and relevant logs. |
-| `compare_workflows(workflow_id_a: str, workflow_id_b: str)` | Guide comparison of two workflows' configuration, status, runs, and logs. |
+| `compare_workflows(workflow_id_a: str, workflow_id_b: str)` | Call `pecan_compare_workflows` first, then explain its configuration, stage, run, and file evidence. |
 | `preflight_config(config_input: str)` | Guide JSON-object or XML preflight with `pecan_validate_workflow_config`, explaining errors and warnings without submitting. |
 
 ## Configuration
@@ -374,11 +406,10 @@ there if that is where the MCP client connects from.
   responses are never retried.
 - Workflow status exposes parsed stages and `overall_state`: `FINISHED`, `ERROR`,
   `RUNNING`, or `UNKNOWN`. Any `ERROR`, including a blank-stage row, overrides success.
-  `pecan_diagnose_workflow` composes read-only workflow, status, run, file, and log
-  calls into a report with `workflow_id`, `overall_state`, `failed_stage`, `stages`,
-  `run_count`, `files`, `log_excerpts`, `error_lines`, and `notes`. Partial upstream
-  failures are recorded in `notes`; a blank-stage error does not imply a named
-  failed stage.
+  `pecan_diagnose_workflow` gathers metadata, status, configuration, runs, files,
+  and log evidence in one call; `pecan_compare_workflows` reuses two diagnoses
+  concurrently. Partial upstream failures are recorded in `notes`; a blank-stage
+  error does not imply a named failed stage.
 - File names must be safe single path components. Traversal, separators, encoded
   paths, and control characters are rejected. Downloads are bounded to 1 MiB;
   binary, non-UTF-8, or oversized files return a notice, not raw bytes.
@@ -416,11 +447,13 @@ uv build
 
 Tests use mocked HTTP and require no running PEcAn service. CI runs Python 3.11,
 3.12, and 3.13 on Linux, macOS, and Windows. It does not submit live workflows.
-For a live smoke check, connect an MCP client with writes disabled and verify
-tool, resource/template, and prompt discovery. Read `pecan://status`, render
-`diagnose_workflow`, and diagnose known successful and failed workflows. The
-v0.2.0 acceptance run exercised these paths and XML preflight through the official
-SDK's stdio and Streamable HTTP clients without calling the submission tool.
+For a live smoke check, connect an MCP client with writes disabled, discover all
+19 tools, diagnose a known failed workflow in one call, and compare it with a
+successful workflow in one call. Check manifest counts, config differences, and
+stage/file evidence through both stdio and Streamable HTTP. Do not call the
+submission tool as part of verification.
+The v0.3.0 acceptance run verified these single-call results with the official SDK
+clients over both transports, without submitting a workflow.
 
 ## References
 

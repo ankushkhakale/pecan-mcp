@@ -129,3 +129,86 @@ def parse_config_input(config: dict | str) -> tuple[dict, list[dict]]:
                        "include a UTF-8 XML declaration before submitting XML directly to the API.",
         })
     return normalized, warnings
+
+
+def extract_config_summary(text: str) -> dict[str, Any]:
+    """Extract only allowlisted diagnostic fields from bounded raw PEcAn XML.
+
+    Unlike preflight input, HTTP file contents must never be interpreted as a
+    server-local filename. The existing XML parser supplies the same safe XML
+    rules and sanitized validation messages without returning the full config.
+    """
+    if not isinstance(text, str):
+        return {"config_summary": None, "notes": ["Expected raw PEcAn XML text for the configuration summary."]}
+    if len(text) > MAX_CONFIG_BYTES:
+        return {"config_summary": None, "notes": ["XML configuration exceeds the 1 MiB size limit."]}
+    candidate = text.lstrip(_XML_WHITESPACE).removeprefix("\ufeff").lstrip(_XML_WHITESPACE)
+    if not candidate.startswith("<"):
+        return {"config_summary": None, "notes": ["Expected raw PEcAn XML text for the configuration summary."]}
+    try:
+        config, warnings = parse_config_input(text)
+    except ValueError as exc:
+        return {"config_summary": None, "notes": [str(exc)]}
+    notes = [warning["message"] for warning in warnings]
+
+    def at(*keys: str) -> Any:
+        value: Any = config
+        for key in keys:
+            if not isinstance(value, dict):
+                return None
+            value = value.get(key)
+        return value
+
+    def scalar(*keys: str) -> str | None:
+        value = at(*keys)
+        return value.strip() if isinstance(value, str) else None
+
+    def first_text(*paths: tuple[str, ...]) -> str | None:
+        values = [scalar(*path) for path in paths]
+        return next((value for value in values if value), "" if "" in values else None)
+
+    pft_entries = at("pfts", "pft")
+    if not isinstance(pft_entries, list):
+        pft_entries = [pft_entries]
+    pfts = [
+        entry["name"].strip()
+        for entry in pft_entries
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()
+    ]
+
+    nc_present = False
+    nc_value: str | None = None
+    pending: list[Any] = [config]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if "nc_varfile_mode" in item:
+                nc_present = True
+                value = item["nc_varfile_mode"]
+                if nc_value is None and isinstance(value, str):
+                    nc_value = value.strip()
+            pending.extend(reversed(list(item.values())))
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
+    if nc_present:
+        notes.append(
+            "nc_varfile_mode is present: the deployed workflow.R has a known "
+            "nc_varfile_mode variable reference bug. Remove this option before submission."
+        )
+
+    return {
+        "config_summary": {
+            "model_id": scalar("model", "id"),
+            "model_type": first_text(("model", "type"), ("model", "modeltype"), ("model", "model_type")),
+            "site_id": scalar("run", "site", "id"),
+            "site_name": first_text(("run", "site", "name"), ("run", "site", "sitename")),
+            "pfts": pfts,
+            "ensemble_size": scalar("ensemble", "size"),
+            "ensemble_variable": scalar("ensemble", "variable"),
+            "start_date": first_text(("run", "start.date"), ("run", "start", "date")),
+            "end_date": first_text(("run", "end.date"), ("run", "end", "date")),
+            "host_name": scalar("host", "name"),
+            "nc_varfile_mode": nc_value,
+        },
+        "notes": notes,
+    }

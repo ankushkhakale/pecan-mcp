@@ -1,5 +1,6 @@
 """Focused PEcAn tools. HTTP resources belong to the MCP application lifespan."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 import re
@@ -8,8 +9,8 @@ import json
 from mcp.server.fastmcp import Context, FastMCP
 
 from .client import PecanAPIError, PecanClient, validate_id, validate_limit
-from .configs import parse_config_input
-from .parsers import parse_status_lines, tail_text
+from .configs import extract_config_summary, parse_config_input
+from .parsers import parse_runs_manifest, parse_status_lines, tail_text
 
 
 def _page(limit: int, offset: int) -> dict:
@@ -157,13 +158,14 @@ def _tailed_file(result: dict, tail_lines: int) -> dict:
 
 
 async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: int = 80) -> dict:
-    """Gather independent evidence even when some upstream calls fail."""
+    """Gather metadata, status, config summary, API runs, manifest fallback, files and log excerpts in one call."""
     ident = validate_id(workflow_id)
     tail_text("", tail_lines)
     report: dict = {
         "workflow_id": ident, "overall_state": "UNKNOWN", "failed_stage": None,
-        "stages": [], "run_count": None, "files": [], "log_excerpts": {},
-        "error_lines": [], "notes": [],
+        "workflow": None, "stages": [], "run_count": None, "runs": [],
+        "manifest_runs": [], "manifest_run_count": None, "config_summary": None,
+        "files": [], "log_excerpts": {}, "error_lines": [], "notes": [],
     }
 
     def collect_files(payload: dict) -> None:
@@ -175,7 +177,8 @@ async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: i
                         report["files"].append(name)
 
     try:
-        collect_files(await client.get_json(f"/api/workflows/{ident}"))
+        report["workflow"] = await client.get_json(f"/api/workflows/{ident}")
+        collect_files(report["workflow"])
     except PecanAPIError as exc:
         report["notes"].append(f"Workflow details unavailable: {exc}")
     try:
@@ -195,11 +198,36 @@ async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: i
     try:
         runs = await client.get_json("/api/runs/", {
             "workflow_id": ident, "limit": 50}, list_key="runs")
+        report["runs"] = runs["runs"]
         report["run_count"] = len(runs["runs"])
         if runs.get("next_page") or len(runs["runs"]) == 50:
             report["notes"].append("run_count covers the first 50 API rows; more runs may exist.")
     except PecanAPIError as exc:
         report["notes"].append(f"Workflow runs unavailable: {exc}")
+
+    for filename, parser in (
+        ("runs_manifest.csv", parse_runs_manifest),
+        ("pecan.xml", extract_config_summary),
+    ):
+        if filename not in report["files"]:
+            continue
+        if filename == "runs_manifest.csv" and report["run_count"] != 0:
+            continue
+        try:
+            result = await client.read_file(ident, filename)
+            if "text" not in result:
+                report["notes"].append(f"{filename}: {result['notice']}")
+                continue
+            parsed_file = parser(result["text"])
+            report["notes"].extend(parsed_file.pop("notes"))
+            report.update(parsed_file)
+        except PecanAPIError as exc:
+            report["notes"].append(f"{filename} unavailable: {exc}")
+    if report["manifest_run_count"]:
+        report["notes"].append(
+            "The API returned no runs, but runs_manifest.csv records "
+            f"{report['manifest_run_count']} run(s); API run_count remains 0."
+        )
 
     # File listings can be incomplete. Probe only these fixed diagnostic basenames,
     # retaining missing/inaccessible logs as notes rather than failing the report.
@@ -220,6 +248,69 @@ async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: i
     if report["overall_state"] == "UNKNOWN" and report["error_lines"]:
         report["notes"].append("Error text was found, but STATUS is unavailable or inconclusive; overall_state remains UNKNOWN.")
     return report
+
+
+async def _compare_workflows(
+    client: PecanClient, workflow_id_a: str, workflow_id_b: str, tail_lines: int = 40,
+) -> dict:
+    """Compare two independent diagnoses without discarding partial evidence."""
+    a_id, b_id = validate_id(workflow_id_a), validate_id(workflow_id_b)
+    tail_text("", tail_lines)
+    a, b = await asyncio.gather(
+        diagnose_workflow(client, a_id, tail_lines),
+        diagnose_workflow(client, b_id, tail_lines),
+    )
+    summary_fields = (
+        "workflow_id", "overall_state", "failed_stage", "stages", "run_count",
+        "manifest_run_count", "config_summary", "error_lines",
+    )
+    config_a, config_b = a["config_summary"], b["config_summary"]
+    config_diffs = {}
+    if config_a is not None and config_b is not None:
+        config_diffs = {
+            field: {"a": config_a.get(field), "b": config_b.get(field)}
+            for field in dict.fromkeys((*config_a, *config_b))
+            if config_a.get(field) != config_b.get(field)
+        }
+
+    def stage_states(stages: list[dict]) -> dict:
+        occurrences: dict[str | None, int] = {}
+        states = {}
+        for stage in stages:
+            name = stage["stage"]
+            occurrences[name] = occurrences.get(name, 0) + 1
+            states[(name, occurrences[name])] = stage["state"]
+        return states
+
+    stages_a, stages_b = stage_states(a["stages"]), stage_states(b["stages"])
+    stage_diffs = [
+        {"stage": name, "occurrence": occurrence,
+         "a": stages_a.get((name, occurrence)), "b": stages_b.get((name, occurrence))}
+        for name, occurrence in dict.fromkeys((*stages_a, *stages_b))
+        if ((name, occurrence) not in stages_a or (name, occurrence) not in stages_b
+            or stages_a[(name, occurrence)] != stages_b[(name, occurrence)])
+    ]
+    notes = [
+        f"{report['workflow_id']}: {note}"
+        for report in (a, b) for note in report["notes"]
+    ]
+    for report in (a, b):
+        if report["config_summary"] is None:
+            notes.append(
+                f"{report['workflow_id']}: Config summary unavailable; "
+                "configuration differences could not be computed."
+            )
+    return {
+        "workflow_a": {field: a[field] for field in summary_fields},
+        "workflow_b": {field: b[field] for field in summary_fields},
+        "config_diffs": config_diffs,
+        "stage_diffs": stage_diffs,
+        "file_diffs": {
+            "files_only_in_a": sorted(set(a["files"]) - set(b["files"])),
+            "files_only_in_b": sorted(set(b["files"]) - set(a["files"])),
+        },
+        "notes": notes,
+    }
 
 
 def create_server(client: PecanClient | None = None) -> FastMCP:
@@ -342,8 +433,19 @@ def create_server(client: PecanClient | None = None) -> FastMCP:
 
     @mcp.tool()
     async def pecan_diagnose_workflow(ctx: Context, workflow_id: str, tail_lines: int = 80) -> dict:
-        """Diagnose stages, runs and bounded workflow/rabbitmq log tails; retain partial failures as notes."""
+        """Return complete read-only workflow diagnostics in one tool call.
+
+        Includes workflow metadata, parsed STATUS stages, config_summary from
+        pecan.xml, API runs plus the runs_manifest.csv fallback, file names, and
+        bounded workflow.Rout/rabbitmq.out tails and extracted error lines.
+        Partial API, file-read, or parsing failures are retained in notes.
+        """
         return await diagnose_workflow(api(ctx), workflow_id, tail_lines)
+
+    @mcp.tool()
+    async def pecan_compare_workflows(ctx: Context, workflow_id_a: str, workflow_id_b: str, tail_lines: int = 40) -> dict:
+        """Read-only comparison of two workflows: compact diagnoses and config, stage-state and file differences, retaining partial errors."""
+        return await _compare_workflows(api(ctx), workflow_id_a, workflow_id_b, tail_lines)
 
     @mcp.tool()
     async def pecan_search_posteriors(ctx: Context, pft_id: str | None = None, host_id: str | None = None, offset: int = 0, limit: int = 50) -> dict:
@@ -408,10 +510,11 @@ def create_server(client: PecanClient | None = None) -> FastMCP:
         return json.dumps({
             "task": "Compare two PEcAn workflows using read-only evidence.",
             "workflow_ids": [a, b],
-            "calls": [{"tool": "pecan_diagnose_workflow", "arguments": {"workflow_id": ident}}
-                      for ident in (a, b)],
-            "compare": ["overall_state and failed_stage", "ordered stages and timings",
-                        "run_count and file availability", "log_excerpts and error_lines"],
+            "calls": [{"tool": "pecan_compare_workflows", "arguments": {
+                "workflow_id_a": a, "workflow_id_b": b}}],
+            "compare": ["overall_state and failed_stage", "stage_diffs and ordered stages",
+                        "config_diffs", "API run_count and manifest_run_count",
+                        "file_diffs and error_lines"],
             "constraints": [
                 "Retain partial-call notes and distinguish absent data from zero runs.",
                 "Cite concrete differences, do not infer an unrecorded failed stage.",
