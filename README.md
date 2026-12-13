@@ -4,7 +4,7 @@
 
 Ask your IDE why a PEcAn run failed without opening five different files first.
 
-**pecan-mcp** is an independent community MCP server for the [PEcAn REST API](https://pecanproject.github.io/). It gives your AI client tools to look up models and inputs, diagnose workflows, and compare runs. It's **not an official PecanProject package**, and it's **read-only by default**.
+**pecan-mcp** is an independent community MCP server for the [PEcAn REST API](https://pecanproject.github.io/). It gives your AI client tools to look up models and inputs, build validated workflow configs, diagnose runs, and sanity-check NetCDF outputs. It's **not an official PecanProject package**, and it's **read-only by default**.
 
 ## Why I Built This (and Who Actually Benefits)
 
@@ -13,6 +13,7 @@ Debugging a PEcAn run usually means bouncing between Swagger, BETY IDs, SSH or `
 The idea here is simple: collect the useful evidence in one place, then let your MCP client help you make sense of it.
 
 - **Modelers and grad students:** running PEcAn in Docker or on a lab server and wondering why a job failed? Ask for a diagnosis, or find inputs and posteriors for your site. Posterior searches filter by PFT or host, so start with the relevant PFT.
+- **Researchers designing the next run:** describe the model, site, PFTs and dates, then review a config with real IDs and preflight results. Check output time coverage, missing values and flatlines before treating a finished workflow as a useful result.
 - **PEcAn developers and contributors:** use `pecan_compare_workflows` for before/after config, stage, and file diffs. Run preflight checks from your IDE before submitting a configuration.
 - **AI coding agents:** get predictable results instead of tripping over empty-list 404s, strict pagination limits, missing API run rows, or XML declaration quirks. Diagnostics also flag the known `nc_varfile_mode` trap in `workflow.R`.
 
@@ -68,17 +69,36 @@ pip install git+https://github.com/ankushkhakale/pecan-mcp.git
 pecan-mcp
 ```
 
+### Optional: inspect NetCDF outputs
+
+The base install stays light. `pecan_inspect_netcdf_output` needs the **`netcdf` extra**, which adds NumPy and netCDF4 for both NetCDF-3 and NetCDF-4/HDF5 files, plus h5py for HDF5 reference guards. Without it, the tool returns installation guidance rather than crashing.
+
+Choose the command that matches your setup:
+
+```sh
+# From a checkout
+uv sync --extra netcdf
+
+# Without cloning
+uvx --from "pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git" pecan-mcp
+
+# With pip
+pip install "pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git"
+```
+
 A stdio server waiting quietly in your terminal is normal. It expects an MCP client, not typed commands. Pick your client below to make the connection.
 
 Git installs follow the default branch. To pin a reviewed version, append `@<commit-sha>` to the Git URL.
 
-### Three things to ask first
+### Things to ask first
 
 Replace the workflow placeholders with IDs from your own PEcAn instance.
 
 1. "Is PEcAn reachable, and which models are available on the docker machine?"
 2. "Why did workflow `<workflow-id>` fail? Use `pecan_diagnose_workflow` once and show the config, manifest runs, failed stages, and relevant error lines."
 3. "Compare workflows `<id-a>` and `<id-b>` with `pecan_compare_workflows`. What changed in the config, stage states, and output files?"
+4. "Build a two-member SIPNET ensemble for `<site-id>` using PFT `temperate.deciduous`, meteorology input `<met-input-id>`, and dates 2004-01-01 to 2004-12-31. Return validated XML, explain any ambiguities, and don't submit it."
+5. "Inspect `<path-to-output.nc>`. Does the time axis cover the expected period, and do NPP or other outputs contain missing values, infinities, all zeros, or flatlines?"
 
 ## Client Setup
 
@@ -87,6 +107,8 @@ Choose one entry named `pecan` per client. Merge it into your existing config, t
 All stdio examples use `uvx`. Make sure your GUI can find it on PATH, or use the absolute path to the executable. On Windows that executable is `uvx.exe`.
 
 Using a checkout instead? Set `command` to `uv` and `args` to `["--directory", "<path-to-pecan-mcp>", "run", "pecan-mcp"]`, keeping the existing `env` settings. Use an absolute checkout path. JSON paths on Windows can use forward slashes such as `C:/projects/pecan-mcp`, or doubled backslashes. JSON does not automatically expand `~` or shell variables.
+
+For NetCDF inspection through a `uvx` config, replace its `--from` value with `pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git`. For a checkout, add `--extra`, `netcdf` after `run` in the argument list.
 
 <details>
 <summary><strong>Antigravity IDE</strong></summary>
@@ -351,7 +373,7 @@ If the client runs in a container, remote IDE host, or sandbox, its loopback add
 
 ### Tools
 
-All tools are read-only except the explicitly guarded submission tool. These are the exact v0.3.0 tool names.
+All **21 tools** are read-only except the explicitly guarded submission tool. These are the exact v0.4.0 tool names.
 
 #### Health & Catalog
 
@@ -365,7 +387,7 @@ All tools are read-only except the explicitly guarded submission tool. These are
 | `pecan_search_inputs` | Find input metadata by model, site, or format with pagination. |
 | `pecan_search_formats` | Search file formats or retrieve one by ID. |
 | `pecan_search_posteriors` | Search posterior file metadata by PFT or host with pagination. |
-| `pecan_get_posterior` | Read a posterior download as bounded text/JSON or a binary notice. |
+| `pecan_get_posterior` | Read a posterior download as bounded text/JSON or a binary notice. Pass `filename` when that posterior has multiple files. |
 
 #### Workflows & Runs
 
@@ -384,19 +406,31 @@ All tools are read-only except the explicitly guarded submission tool. These are
 | --- | --- |
 | `pecan_diagnose_workflow` | Collect metadata, STATUS, config summary, API/manifest runs, files, and log errors in one call. |
 | `pecan_compare_workflows` | Diagnose two workflows concurrently and compare config, stage states, and files. |
+| `pecan_inspect_netcdf_output` | Inspect a local or API run-output NetCDF file for dimensions, CF time coverage, variable statistics, and sanity flags. Requires the `netcdf` extra. |
 
 Diagnosis reads listed `pecan.xml` and `runs_manifest.csv` files automatically. If the API has zero runs but the manifest lists two, the report keeps `run_count: 0` and gives you `manifest_run_count: 2` with an explanation. It doesn't pretend the database contains rows that aren't there.
 
 The config summary selects model, site, PFT, ensemble, date, host, and `nc_varfile_mode` settings without returning database credentials. Comparison returns `workflow_a`, `workflow_b`, `config_diffs`, `stage_diffs`, `file_diffs`, and partial-error `notes`. A blank-stage ERROR stays an error, not a guessed stage name. Different timestamps alone aren't a stage-state difference.
 
+NetCDF inspection takes either `run_id` plus `filename`, or `file_path`, never both. Local paths refer to the MCP server's filesystem. The default file cap is **10 MiB**, separate from the text-file limits. The report includes per-variable NaN and infinity counts, finite-value statistics, zero fractions and constant detection. It reads files without changing them or submitting anything.
+
+Masked fill values count as missing/NaN. Statistics and zero fractions use finite, unmasked values only. Scalar and coordinate constants don't trigger model flatline flags.
+
+Inspection also caps decoded numeric data at **128 MiB** and bounds metadata values. HDF5 soft or external links, external storage and virtual datasets are rejected rather than reading other files behind your back.
+
 #### Preflight & Guarded Write
 
 | Tool | Mode | What it does |
 | --- | --- | --- |
+| `pecan_build_workflow_config` | Read-only | Resolve model, site, PFT and meteorology references, generate JSON or XML, and run live preflight checks. Never submits. |
 | `pecan_validate_workflow_config` | Read-only | Check a JSON object, raw XML, or server-local `.xml` file against live model, site, PFT, and meteorology records. |
 | `pecan_submit_workflow` | Write-guarded | Validate and submit a JSON object only when `PECAN_ALLOW_WRITES=true`. |
 
 Preflight reports missing XML declarations and the known `nc_varfile_mode` issue. It isn't a promise that the whole workflow will succeed. XML paths refer to the MCP server's filesystem, which may not be your workstation. Submission accepts JSON objects only, not XML strings or paths.
+
+Config generation accepts a model ID or exact name, a site ID or exact name, PFT names, and dates in `YYYY-MM-DD` or `YYYY/MM/DD` format. Installed models on `host_name` can disambiguate revisions. PFT names are matched within the resolved model type, so a same-named MAAT PFT won't get picked for SIPNET. Meteorology is selected only when unambiguous, with a unique matching host preferred. Otherwise you get candidates in `ambiguities`, not a random pick.
+
+Review `ready`, `resolved`, `validation` and `notes` before using the returned `config`. XML output also includes `formatted_xml` with a UTF-8 declaration. Generated configs deliberately omit `nc_varfile_mode`.
 
 ### MCP Resources & Templates
 
@@ -415,6 +449,7 @@ Prompts provide a plan for the client to follow. Rendering one doesn't call the 
 | `diagnose_workflow(workflow_id)` | Read-only investigation using `pecan_diagnose_workflow`. |
 | `compare_workflows(workflow_id_a, workflow_id_b)` | Start with `pecan_compare_workflows`, then explain the differences. |
 | `preflight_config(config_input)` | Parse JSON text into an object or pass XML input to `pecan_validate_workflow_config`, then explain errors and warnings. |
+| `design_workflow(goal)` | Turn a research goal into a config with `pecan_build_workflow_config`, resolve ambiguities, and review validation before any separately authorized submission. |
 
 ### Environment Variables
 
@@ -439,8 +474,8 @@ Keep credentials out of URLs, shared config files, and version control. Use priv
 - Empty-list 404s become an empty named list with `count: 0`. Detail and file 404s still report errors.
 - API page sizes must be **10, 20, 50, 100, or 500**. Invalid limits fail clearly. Sites, PFTs, and formats also offer client-side result caps.
 - Only model, site, PFT, format, and available-model catalog lists are cached. Other reads remain fresh. GET retries apply only to `ConnectError`, `TimeoutException`, and HTTP 502/503/504, never 4xx responses.
-- Downloads are capped at **1 MiB**, and text tails at **65,536 characters**. Binary, non-UTF-8, and oversized files return notices. Run-file byte caps can be lowered, not raised beyond 1 MiB.
-- A posterior download can return HTTP 400 if PEcAn finds multiple matching files. That's an upstream API limitation, not posterior metadata.
+- Text-oriented downloads are capped at **1 MiB**, and text tails at **65,536 characters**. Binary, non-UTF-8, and oversized files return notices. Run-file text caps can be lowered, not raised beyond 1 MiB. NetCDF inspection has its own configurable byte cap.
+- If a posterior has multiple files, the download tool returns a hint to search the posterior metadata and pass `filename` explicitly. It doesn't hide unrelated HTTP 400 errors.
 - Malformed XML produces structured errors. DTDs and entity declarations are rejected. Missing or unreadable diagnostic files become notes so the rest of the evidence is still useful.
 
 ## Development & Verification
@@ -452,9 +487,9 @@ uv sync --group dev
 uv run pytest -v
 ```
 
-Tests use mocked HTTP and don't need a running PEcAn instance. CI covers **Ubuntu, macOS, and Windows** with **Python 3.11, 3.12, and 3.13**, using the committed lockfile.
+Tests use mocked HTTP and synthetic NetCDF files, so they don't need a running PEcAn instance. The dev group includes the optional scientific dependencies to exercise real parsing. CI covers **Ubuntu, macOS, and Windows** with **Python 3.11, 3.12, and 3.13**, using the committed lockfile.
 
-For a quick entrypoint check, run `uv run pecan-mcp --help`. A live smoke check should leave writes disabled, diagnose one known workflow, and compare it with another. No need to submit a job just to check the connection.
+For a quick entrypoint check, run `uv run pecan-mcp --help`. A live smoke check should leave writes disabled, generate a config, inspect a known output, and diagnose or compare workflows. No need to submit a job just to check the connection.
 
 ## License
 

@@ -91,6 +91,7 @@ async def test_missing_resource_file_is_an_error_not_binary_success(resource_ser
     ("diagnose_workflow", {}),
     ("compare_workflows", {"workflow_id_a": "6"}),
     ("preflight_config", {}),
+    ("design_workflow", {}),
 ])
 async def test_prompt_required_arguments_are_enforced(name, args):
     server = create_server()

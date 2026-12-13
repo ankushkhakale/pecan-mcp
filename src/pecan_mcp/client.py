@@ -19,6 +19,7 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 MAX_FILE_BYTES = 1024 * 1024
+MAX_RUN_OUTPUT_BYTES = 10 * 1024 * 1024
 _ALLOWED_LIMITS = (10, 20, 50, 100, 500)
 _CACHE_MAX_ENTRIES = 128
 _CATALOG_PATHS = frozenset({
@@ -37,9 +38,12 @@ _BINARY_SUFFIXES = frozenset({
 class PecanAPIError(RuntimeError):
     """An API failure whose public message never includes upstream content."""
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None = None, hint: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.hint = hint
 
 
 def validate_id(value: str | int) -> str:
@@ -363,23 +367,77 @@ class PecanClient:
             f"/api/runs/{run_id}/{scope}/{quote(filename, safe='')}", filename, max_bytes,
         )
 
-    async def read_posterior(self, posterior_id: str | int) -> dict[str, Any]:
-        posterior_id = validate_id(posterior_id)
-        return await self._download(
-            f"/api/posteriors/{posterior_id}", f"posterior-{posterior_id}", MAX_FILE_BYTES,
-            allow_json=True,
-        )
-
-    async def _download(
-        self, path: str, filename: str, max_bytes: int, *, allow_json: bool = False,
-    ) -> dict[str, Any]:
-        max_bytes = _validated_max_bytes(max_bytes)
-        # Header failures and buffered body failures share the same three-attempt budget.
+    async def read_run_output_bytes(
+        self, run_id: str | int, filename: str, max_bytes: int = MAX_RUN_OUTPUT_BYTES,
+    ) -> bytes:
+        """Read a bounded binary run output without text decoding or caching."""
+        run_id = validate_id(run_id)
+        filename = validate_filename(filename)
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("max_bytes must be a positive integer")
+        path = f"/api/runs/{run_id}/output/{quote(filename, safe='')}"
         attempt = 0
         while attempt < 3:
             response = await self._request("GET", path, stream=True, _retry_offset=attempt)
             attempt = response.extensions["pecan_retry_attempt"]
             try:
+                self._check_status(response, "run output download")
+                try:
+                    declared_size = int(response.headers.get("content-length", ""))
+                except ValueError:
+                    declared_size = None
+                if declared_size is not None and declared_size > max_bytes:
+                    raise PecanAPIError("API run output exceeds the requested byte limit")
+                # One chunk holds at most the limit plus an overflow sentinel.
+                # Each retry starts a fresh iterator and discards its partial body.
+                async for content in response.aiter_bytes(chunk_size=max_bytes + 1):
+                    if len(content) > max_bytes:
+                        raise PecanAPIError("API run output exceeds the requested byte limit")
+                    return content
+                return b""
+            except (httpx.ConnectError, httpx.TimeoutException):
+                if attempt == 2:
+                    raise PecanAPIError("API run output download failed due to a network or protocol error") from None
+            except httpx.HTTPError:
+                raise PecanAPIError("API run output download failed due to a network or protocol error") from None
+            finally:
+                await response.aclose()
+            await asyncio.sleep(_RETRY_DELAYS[attempt])
+            attempt += 1
+        raise AssertionError("Unreachable download retry state")
+
+    async def read_posterior(
+        self, posterior_id: str | int, filename: str | None = None,
+    ) -> dict[str, Any]:
+        posterior_id = validate_id(posterior_id)
+        if filename is not None:
+            filename = validate_filename(filename)
+        return await self._download(
+            f"/api/posteriors/{posterior_id}", filename or f"posterior-{posterior_id}", MAX_FILE_BYTES,
+            allow_json=True, params={"filename": filename} if filename is not None else None,
+            posterior_hint=filename is None,
+        )
+
+    async def _download(
+        self, path: str, filename: str, max_bytes: int, *, allow_json: bool = False,
+        params: Mapping[str, Any] | None = None, posterior_hint: bool = False,
+    ) -> dict[str, Any]:
+        max_bytes = _validated_max_bytes(max_bytes)
+        # Header failures and buffered body failures share the same three-attempt budget.
+        attempt = 0
+        while attempt < 3:
+            response = await self._request("GET", path, params=params, stream=True, _retry_offset=attempt)
+            attempt = response.extensions["pecan_retry_attempt"]
+            try:
+                if posterior_hint and response.status_code == 400:
+                    async for chunk in response.aiter_bytes(chunk_size=4096):
+                        if b"Multiple matches. Please specify filename" in chunk:
+                            raise PecanAPIError(
+                                "API posterior download requires an explicit filename",
+                                status_code=400,
+                                hint="Call pecan_search_posteriors to find the available files, then retry with an explicit filename.",
+                            )
+                        break
                 return await self._read_download(response, filename, max_bytes, allow_json=allow_json)
             except (httpx.ConnectError, httpx.TimeoutException):
                 if attempt == 2:
