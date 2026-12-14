@@ -1,6 +1,6 @@
 # pecan-mcp
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ankushkhakale/pecan-mcp/ci.yml?branch=main&label=CI)](https://github.com/ankushkhakale/pecan-mcp/actions/workflows/ci.yml) [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE) [![MCP Protocol](https://img.shields.io/badge/MCP-Protocol-8A2BE2)](https://modelcontextprotocol.io/) [![Read-Only by Default](https://img.shields.io/badge/Read--Only-by%20Default-brightgreen)](#how-it-works)
+[![CI](https://img.shields.io/github/actions/workflow/status/ankushkhakale/pecan-mcp/ci.yml?branch=main&label=CI)](https://github.com/ankushkhakale/pecan-mcp/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/pecan-mcp)](https://pypi.org/project/pecan-mcp/) [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE) [![MCP Protocol](https://img.shields.io/badge/MCP-Protocol-8A2BE2)](https://modelcontextprotocol.io/) [![Read-Only by Default](https://img.shields.io/badge/Read--Only-by%20Default-brightgreen)](#how-it-works)
 
 Ask your IDE why a PEcAn run failed without opening five different files first.
 
@@ -43,15 +43,15 @@ The CLI accepts `--transport stdio` or `--transport streamable-http`, plus `--ho
 
 ## Quickstart
 
-You need a running PEcAn REST API and Python **3.11+**. The default API address is `http://localhost:8001`. For the uv options, install [uv](https://docs.astral.sh/uv/getting-started/installation/). Git is required for installs from this repository. uv can provision Python if needed.
+You need a running PEcAn REST API and Python **3.11+**. The default API address is `http://localhost:8001`. For the uv options, install [uv](https://docs.astral.sh/uv/getting-started/installation/). Git is only needed for source installs. uv can provision Python if needed.
 
-### Option 1: Run without cloning
+### Option 1: Run from PyPI without cloning
 
 ```sh
-uvx --from git+https://github.com/ankushkhakale/pecan-mcp.git pecan-mcp
+uvx pecan-mcp
 ```
 
-### Option 2: Clone and use uv
+### Option 2: Work from a source checkout
 
 ```sh
 git clone https://github.com/ankushkhakale/pecan-mcp.git
@@ -65,7 +65,7 @@ uv run pecan-mcp
 Use a Python 3.11+ virtual environment, then run:
 
 ```sh
-pip install git+https://github.com/ankushkhakale/pecan-mcp.git
+pip install pecan-mcp
 pecan-mcp
 ```
 
@@ -80,15 +80,15 @@ Choose the command that matches your setup:
 uv sync --extra netcdf
 
 # Without cloning
-uvx --from "pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git" pecan-mcp
+uvx --from "pecan-mcp[netcdf]" pecan-mcp
 
 # With pip
-pip install "pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git"
+pip install "pecan-mcp[netcdf]"
 ```
 
 A stdio server waiting quietly in your terminal is normal. It expects an MCP client, not typed commands. Pick your client below to make the connection.
 
-Git installs follow the default branch. To pin a reviewed version, append `@<commit-sha>` to the Git URL.
+Want unreleased `main`? Use the source checkout above, or run `uvx --from git+https://github.com/ankushkhakale/pecan-mcp.git pecan-mcp`. Append `@<commit-sha>` to the Git URL to pin a reviewed commit.
 
 ### Things to ask first
 
@@ -108,7 +108,7 @@ All stdio examples use `uvx`. Make sure your GUI can find it on PATH, or use the
 
 Using a checkout instead? Set `command` to `uv` and `args` to `["--directory", "<path-to-pecan-mcp>", "run", "pecan-mcp"]`, keeping the existing `env` settings. Use an absolute checkout path. JSON paths on Windows can use forward slashes such as `C:/projects/pecan-mcp`, or doubled backslashes. JSON does not automatically expand `~` or shell variables.
 
-For NetCDF inspection through a `uvx` config, replace its `--from` value with `pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git`. For a checkout, add `--extra`, `netcdf` after `run` in the argument list.
+For NetCDF inspection through a `uvx` config, set `args` to `["--from", "pecan-mcp[netcdf]", "pecan-mcp"]`. For a checkout, add `--extra`, `netcdf` after `run` in the argument list.
 
 <details>
 <summary><strong>Antigravity IDE</strong></summary>
@@ -122,7 +122,7 @@ Open **MCP Servers > Manage MCP Servers > View raw config** and edit the active 
   "mcpServers": {
     "pecan": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"],
+      "args": ["pecan-mcp"],
       "env": {
         "PECAN_API_URL": "http://127.0.0.1:8001",
         "PECAN_ALLOW_WRITES": "false"
@@ -166,7 +166,7 @@ Open **Settings > Developer > Edit Config**. The file is `claude_desktop_config.
   "mcpServers": {
     "pecan": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"],
+      "args": ["pecan-mcp"],
       "env": {
         "PECAN_API_URL": "http://localhost:8001",
         "PECAN_ALLOW_WRITES": "false"
@@ -199,7 +199,7 @@ On Windows, if Desktop cannot launch `npx` directly, use `"command": "cmd"` and 
 Register a local stdio server:
 
 ```sh
-claude mcp add --transport stdio pecan -- uvx --from git+https://github.com/ankushkhakale/pecan-mcp.git pecan-mcp
+claude mcp add --transport stdio pecan -- uvx pecan-mcp
 ```
 
 For a local checkout instead:
@@ -228,7 +228,7 @@ Use project `.cursor/mcp.json` or user `~/.cursor/mcp.json`.
   "mcpServers": {
     "pecan": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"],
+      "args": ["pecan-mcp"],
       "env": {
         "PECAN_API_URL": "http://localhost:8001",
         "PECAN_ALLOW_WRITES": "false"
@@ -257,7 +257,7 @@ Use `.vscode/mcp.json`. This file uses `servers`, not `mcpServers`.
     "pecan": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"],
+      "args": ["pecan-mcp"],
       "env": {
         "PECAN_API_URL": "http://localhost:8001",
         "PECAN_ALLOW_WRITES": "false"
@@ -287,7 +287,7 @@ Use project `.gemini/settings.json` or user `~/.gemini/settings.json`.
   "mcpServers": {
     "pecan": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"],
+      "args": ["pecan-mcp"],
       "env": {
         "PECAN_API_URL": "http://localhost:8001",
         "PECAN_ALLOW_WRITES": "false"
@@ -315,7 +315,7 @@ Use user `~/.codex/config.toml` or trusted project `.codex/config.toml`.
 ```toml
 [mcp_servers.pecan]
 command = "uvx"
-args = ["--from", "git+https://github.com/ankushkhakale/pecan-mcp.git", "pecan-mcp"]
+args = ["pecan-mcp"]
 
 [mcp_servers.pecan.env]
 PECAN_API_URL = "http://localhost:8001"
@@ -337,7 +337,7 @@ url = "http://127.0.0.1:8765/mcp"
 On the machine running PEcAn, set the upstream variables in the MCP process's environment and start the HTTP server:
 
 ```sh
-uvx --from git+https://github.com/ankushkhakale/pecan-mcp.git pecan-mcp --transport streamable-http --host 127.0.0.1 --port 8765
+uvx pecan-mcp --transport streamable-http --host 127.0.0.1 --port 8765
 ```
 
 From a checkout, the equivalent is:
