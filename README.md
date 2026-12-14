@@ -491,6 +491,14 @@ Tests use mocked HTTP and synthetic NetCDF files, so they don't need a running P
 
 For a quick entrypoint check, run `uv run pecan-mcp --help`. A live smoke check should leave writes disabled, generate a config, inspect a known output, and diagnose or compare workflows. No need to submit a job just to check the connection.
 
+### Publishing to PyPI
+
+Publishing a GitHub release runs the full test suite, builds the wheel and source distribution, then publishes those same artifacts to PyPI. The package version comes from `pyproject.toml`, not the release tag.
+
+Before the first release, create the GitHub environment `pypi` and configure a PyPI Trusted Publisher for owner `ankushkhakale`, repository `pecan-mcp`, workflow `publish.yml`, and environment `pypi`. Use PyPI's pending publisher setup if the project doesn't exist yet. No PyPI API token is needed.
+
+The publish job uses GitHub's short-lived OIDC identity and only runs after the build job passes. Configure required reviewers on the `pypi` environment if releases need manual approval.
+
 ## License
 
 [MIT](LICENSE). Copyright (c) 2026 Ankush Khakale.
