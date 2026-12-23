@@ -86,9 +86,8 @@ async def test_partial_failures_keep_other_diagnostic_evidence():
 async def test_missing_status_does_not_infer_state_from_log_text():
     async with PecanClient(transport=diagnostic_transport(failures={"/api/workflows/6/status"})) as client:
         result = await diagnose_workflow(client, "6")
-    assert result["overall_state"] == "UNKNOWN"
+    assert result["overall_state"] == "PENDING"
     assert result["error_lines"]
-    assert any("inconclusive" in note for note in result["notes"])
 
 
 async def test_failed_runs_call_is_unknown_count_not_zero():
@@ -287,9 +286,8 @@ async def test_workflow_metadata_survives_other_subcall_failures():
     assert report["workflow"] == {
         "id": "6", "name": "evidence", "model_id": "1", "files": [],
     }
-    assert report["overall_state"] == "UNKNOWN"
+    assert report["overall_state"] == "PENDING"
     assert report["error_lines"]
-    assert any("status unavailable" in note for note in report["notes"])
     assert any("file listing unavailable" in note for note in report["notes"])
 
 

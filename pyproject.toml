@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pecan-mcp"
-version = "0.4.0"
+version = "0.5.0"
 description = "Read-first MCP tools for the PEcAn ecological forecasting API"
 readme = "README.md"
 license = "MIT"

@@ -99,6 +99,7 @@ Replace the workflow placeholders with IDs from your own PEcAn instance.
 3. "Compare workflows `<id-a>` and `<id-b>` with `pecan_compare_workflows`. What changed in the config, stage states, and output files?"
 4. "Build a two-member SIPNET ensemble for `<site-id>` using PFT `temperate.deciduous`, meteorology input `<met-input-id>`, and dates 2004-01-01 to 2004-12-31. Return validated XML, explain any ambiguities, and don't submit it."
 5. "Inspect `<path-to-output.nc>`. Does the time axis cover the expected period, and do NPP or other outputs contain missing values, infinities, all zeros, or flatlines?"
+6. "Wait up to five minutes for workflow `<workflow-id>` with `pecan_wait_for_workflow`. Tell me whether it finished, failed, or is still running, then use the diagnosis to explain what I should check before trusting the results."
 
 ## Client Setup
 
@@ -373,7 +374,7 @@ If the client runs in a container, remote IDE host, or sandbox, its loopback add
 
 ### Tools
 
-All **21 tools** are read-only except the explicitly guarded submission tool. These are the exact v0.4.0 tool names.
+All **22 tools** are read-only except the explicitly guarded submission tool. These are the exact v0.5.0 tool names.
 
 #### Health & Catalog
 
@@ -395,10 +396,15 @@ All **21 tools** are read-only except the explicitly guarded submission tool. Th
 | --- | --- |
 | `pecan_list_workflows` | List workflows by model or site with pagination. |
 | `pecan_get_workflow` | Get workflow metadata and parsed STATUS stages. |
+| `pecan_wait_for_workflow` | Wait for a workflow to finish or fail within a polling deadline, with an optional diagnosis afterward. |
 | `pecan_read_workflow_file` | Read a safe workflow-file tail, defaulting to 80 lines of `workflow.Rout`. |
 | `pecan_list_runs` | List runs, optionally for one workflow. |
 | `pecan_get_run` | Get one run and its file metadata. |
 | `pecan_read_run_file` | Read an `input` or `output` file, defaulting to 200 lines and a 262144-byte cap. |
+
+Use `pecan_wait_for_workflow` when you want an answer without repeatedly asking for status. It polls immediately, then waits between reads. `timeout_seconds` defaults to **120** and is clamped to **1 through 600** seconds. `poll_interval_seconds` defaults to **2** and has a **0.5-second minimum**. Both arguments must be finite numbers, not booleans.
+
+The result contains `workflow_id`, an `outcome` of `finished`, `error`, or `timeout`, the latest `stages`, the number of polling attempts in `polls`, and total `elapsed_seconds`. A timeout keeps the latest observed stages rather than claiming the workflow failed. `include_diagnosis` defaults to `true` and adds a diagnosis after polling stops. That extra API fetch time is included in `elapsed_seconds`, but is outside the polling timeout. Set it to `false` if you only need the polling result.
 
 #### Diagnostics & Comparison
 
@@ -472,6 +478,8 @@ Keep credentials out of URLs, shared config files, and version control. Use priv
 ### A Few API Quirks, Handled
 
 - Empty-list 404s become an empty named list with `count: 0`. Detail and file 404s still report errors.
+- An early STATUS 404 means `PENDING` with no stages only after confirming the workflow exists. A missing workflow still reports an error.
+- STATUS may arrive as a single string or a list of lines. Both normalize to the same stage structure. Blank-stage ERROR rows stay errors, and ERROR takes precedence over FINISHED.
 - API page sizes must be **10, 20, 50, 100, or 500**. Invalid limits fail clearly. Sites, PFTs, and formats also offer client-side result caps.
 - Only model, site, PFT, format, and available-model catalog lists are cached. Other reads remain fresh. GET retries apply only to `ConnectError`, `TimeoutException`, and HTTP 502/503/504, never 4xx responses.
 - Text-oriented downloads are capped at **1 MiB**, and text tails at **65,536 characters**. Binary, non-UTF-8, and oversized files return notices. Run-file text caps can be lowered, not raised beyond 1 MiB. NetCDF inspection has its own configurable byte cap.

@@ -97,6 +97,36 @@ def test_unknown_row_does_not_override_success_or_error():
     assert parse_status_lines(["garbage", f"MODEL {END} ERROR"])["overall_state"] == "ERROR"
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_raw_status_string_splits_rows_and_preserves_blank_stage_error(newline):
+    rows = [
+        f"MODEL\t{START}\t{END}\tDONE",
+        f"FINISHED\t{END}\tDONE",
+        f"\t{END}\tERROR",
+    ]
+    result = parse_status_lines(newline.join(["", *rows, ""]))
+    assert result == parse_status_lines(rows)
+    assert result["overall_state"] == "ERROR"
+    assert len(result["stages"]) == 3
+    assert result["stages"][-1] == {
+        "stage": None, "started_at": None, "finished_at": END, "state": "ERROR",
+    }
+
+
+@pytest.mark.parametrize("text", ["", " \n\t\r\n", f"MODEL {START}", f"FINISHED {END} DONE"])
+def test_raw_status_string_matches_equivalent_list(text):
+    assert parse_status_lines(text) == parse_status_lines(text.splitlines())
+
+
+@pytest.mark.parametrize("value", [
+    None, True, 42, 1.5, b"status", {}, {"status": []}, (), (f"MODEL {START}",),
+    [None], [42], [True], [{}], [f"MODEL {START}", None],
+])
+def test_status_rejects_invalid_containers_and_elements(value):
+    with pytest.raises(ValueError):
+        parse_status_lines(value)
+
+
 @pytest.mark.parametrize("tail_lines,expected", [(0, ""), (1, "third"), (2, "second\nthird"), (10, "first\nsecond\nthird")])
 def test_tail_selects_last_lines(tail_lines, expected):
     assert tail_text("first\nsecond\nthird\n", tail_lines) == expected

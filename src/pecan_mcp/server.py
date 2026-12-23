@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 import re
 import json
+import math
+from time import monotonic
 
 from mcp.server.fastmcp import Context, FastMCP
 
@@ -143,12 +145,28 @@ async def validate_workflow_config(client: PecanClient, config: dict | str) -> d
 
 
 def _parsed_status(payload: dict) -> dict:
-    lines = payload.get("status", [])
-    if isinstance(lines, str):
-        lines = [lines]
-    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
-        raise PecanAPIError("API status returned an invalid status payload")
-    return parse_status_lines(lines)
+    try:
+        return parse_status_lines(payload.get("status", []))
+    except ValueError:
+        raise PecanAPIError("API status returned an invalid status payload") from None
+
+
+async def _read_workflow_status(
+    client: PecanClient, workflow_id: str, *, workflow_exists: bool | None = None,
+) -> tuple[dict, dict]:
+    """Treat an absent STATUS file as pending only for an existing workflow."""
+    try:
+        payload = await client.get_json(f"/api/workflows/{workflow_id}/status")
+    except PecanAPIError as exc:
+        if exc.status_code != 404 or workflow_exists is False:
+            raise
+        if workflow_exists is None:
+            await client.get_json(f"/api/workflows/{workflow_id}")
+        return (
+            {"workflow_id": workflow_id, "status": [], "pending": True},
+            {"stages": [], "overall_state": "PENDING"},
+        )
+    return payload, _parsed_status(payload)
 
 
 def _tailed_file(result: dict, tail_lines: int) -> dict:
@@ -184,8 +202,12 @@ async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: i
     except PecanAPIError as exc:
         report["notes"].append(f"Workflow details unavailable: {exc}")
     try:
-        parsed = _parsed_status(await client.get_json(f"/api/workflows/{ident}/status"))
+        _, parsed = await _read_workflow_status(
+            client, ident, workflow_exists=report["workflow"] is not None,
+        )
         report.update(parsed)
+        if parsed["overall_state"] == "PENDING":
+            report["notes"].append("Workflow exists, but STATUS is not available yet; the Executor may still be starting.")
         failures = [stage for stage in parsed["stages"] if stage["state"] == "ERROR"]
         if failures:
             report["failed_stage"] = failures[-1]["stage"]
@@ -247,9 +269,76 @@ async def diagnose_workflow(client: PecanClient, workflow_id: str, tail_lines: i
                         report["error_lines"].append({"file": filename, "line": line[:1000]})
         except PecanAPIError as exc:
             report["notes"].append(f"{filename} unavailable: {exc}")
-    if report["overall_state"] == "UNKNOWN" and report["error_lines"]:
-        report["notes"].append("Error text was found, but STATUS is unavailable or inconclusive; overall_state remains UNKNOWN.")
+    if report["overall_state"] in {"UNKNOWN", "PENDING"} and report["error_lines"]:
+        report["notes"].append(
+            "Error text was found, but STATUS is unavailable or inconclusive; "
+            f"overall_state remains {report['overall_state']}."
+        )
     return report
+
+
+async def wait_for_workflow(
+    client: PecanClient, workflow_id: str, timeout_seconds: float = 120,
+    poll_interval_seconds: float = 2.0, include_diagnosis: bool = True,
+) -> dict:
+    """Poll within a bounded deadline, then optionally gather a diagnosis.
+
+    The deadline includes in-flight status reads. Diagnosis uses the existing
+    client timeouts after polling, and elapsed_seconds includes that work.
+    """
+    ident = validate_id(workflow_id)
+    values = {}
+    for name, value in (
+        ("timeout_seconds", timeout_seconds),
+        ("poll_interval_seconds", poll_interval_seconds),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a finite number")
+        try:
+            number = float(value)
+        except OverflowError:
+            raise ValueError(f"{name} must be a finite number") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{name} must be a finite number")
+        values[name] = number
+    timeout = min(600.0, max(1.0, values["timeout_seconds"]))
+    interval = max(0.5, values["poll_interval_seconds"])
+    started = monotonic()
+    deadline = started + timeout
+    polls = 0
+    stages: list[dict] = []
+    workflow_exists = None
+    outcome = "timeout"
+    while (remaining := deadline - monotonic()) > 0:
+        polls += 1
+        try:
+            async with asyncio.timeout(remaining):
+                _, parsed = await _read_workflow_status(
+                    client, ident, workflow_exists=workflow_exists,
+                )
+        except TimeoutError:
+            break
+        workflow_exists = True
+        stages = parsed["stages"]
+        if monotonic() > deadline:
+            break
+        if parsed["overall_state"] == "ERROR":
+            outcome = "error"
+            break
+        if parsed["overall_state"] == "FINISHED":
+            outcome = "finished"
+            break
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(interval, remaining))
+    result = {
+        "workflow_id": ident, "outcome": outcome, "polls": polls, "stages": stages,
+    }
+    if include_diagnosis:
+        result["diagnosis"] = await diagnose_workflow(client, ident)
+    result["elapsed_seconds"] = round(monotonic() - started, 3)
+    return result
 
 
 async def _compare_workflows(
@@ -389,12 +478,29 @@ def create_server(client: PecanClient | None = None) -> FastMCP:
 
     @mcp.tool()
     async def pecan_get_workflow(ctx: Context, workflow_id: str) -> dict:
-        """Get workflow details and parsed STATUS stages; ERROR overrides a FINISHED marker."""
+        """Get workflow metadata and parsed STATUS; a missing STATUS file is PENDING, not a missing workflow."""
         ident = validate_id(workflow_id)
         c = api(ctx)
         workflow = await c.get_json(f"/api/workflows/{ident}")
-        status = await c.get_json(f"/api/workflows/{ident}/status")
-        return {"workflow": workflow, "status": status, **_parsed_status(status)}
+        status, parsed = await _read_workflow_status(c, ident, workflow_exists=True)
+        return {"workflow": workflow, "status": status, **parsed}
+
+    @mcp.tool()
+    async def pecan_wait_for_workflow(
+        ctx: Context, workflow_id: str, timeout_seconds: float = 120,
+        poll_interval_seconds: float = 2.0, include_diagnosis: bool = True,
+    ) -> dict:
+        """Wait read-only for FINISHED, ERROR or timeout, tolerating an early missing STATUS file.
+
+        Poll immediately with timeout clamped to 1..600 seconds and interval
+        at least 0.5 seconds. Blank-stage ERROR rows override FINISHED. Returns
+        workflow_id, outcome, elapsed_seconds, polls and stages. Optional
+        diagnosis follows polling with normal API timeouts, adding to elapsed.
+        Missing workflow IDs and other API failures remain errors.
+        """
+        return await wait_for_workflow(
+            api(ctx), workflow_id, timeout_seconds, poll_interval_seconds, include_diagnosis,
+        )
 
     @mcp.tool()
     async def pecan_read_workflow_file(ctx: Context, workflow_id: str, filename: str = "workflow.Rout", tail_lines: int = 80) -> dict:
@@ -527,10 +633,10 @@ def create_server(client: PecanClient | None = None) -> FastMCP:
 
     @mcp.resource("pecan://workflows/{workflow_id}/status", mime_type="application/json")
     async def workflow_status_resource(workflow_id: str, ctx: Context) -> str:
-        """Parsed live workflow STATUS, including blank-stage ERROR rows."""
+        """Parsed live workflow STATUS, or PENDING while an existing workflow awaits STATUS."""
         ident = validate_id(workflow_id)
-        payload = await api(ctx).get_json(f"/api/workflows/{ident}/status")
-        return json.dumps({"workflow_id": ident, **_parsed_status(payload)})
+        _, parsed = await _read_workflow_status(api(ctx), ident)
+        return json.dumps({"workflow_id": ident, **parsed})
 
     @mcp.resource("pecan://workflows/{workflow_id}/file/{filename}", mime_type="text/plain")
     async def workflow_file_resource(workflow_id: str, filename: str, ctx: Context) -> str:

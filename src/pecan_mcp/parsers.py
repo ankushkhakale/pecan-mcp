@@ -14,13 +14,18 @@ _STATES = frozenset({"DONE", "ERROR", "SKIPPED", "RUNNING", "UNKNOWN"})
 _TRUNCATION_NOTICE = "[Log excerpt truncated to 65,536 characters.]\n"
 
 
-def parse_status_lines(lines: list[str]) -> dict[str, Any]:
+def parse_status_lines(lines: list[str] | str) -> dict[str, Any]:
     """Parse tab- or whitespace-separated STATUS rows, retaining unknown rows.
 
-    PEcAn normally writes a stage and start timestamp, then appends a finish
-    timestamp and result on the same line. An interrupted write may have only
-    a start timestamp, or a blank-stage completion/error row.
+    Plumber auto-unboxes a single row to a string. PEcAn normally writes a
+    stage and start timestamp, then appends a finish timestamp and result on
+    the same line. Interrupted writes may leave only a start timestamp, or
+    a blank-stage completion/error row.
     """
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+        raise ValueError("status lines must be a string or a list of strings")
     stages: list[dict[str, str | None]] = []
     for raw_line in lines:
         line = raw_line.strip()
