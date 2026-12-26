@@ -21,8 +21,8 @@ _HDF_MAGIC = b"\x89HDF\r\n\x1a\n"
 _CF_UNITS = re.compile(r"^\s*(?:days?|hours?|seconds?|minutes?|milliseconds?|microseconds?)\s+since\s+", re.I)
 _INSTALL_GUIDANCE = (
     "NetCDF inspection requires the netcdf extra. Run uv sync --extra netcdf, "
-    "pip install 'pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git', or "
-    "uvx --from 'pecan-mcp[netcdf] @ git+https://github.com/ankushkhakale/pecan-mcp.git' pecan-mcp."
+    "pip install 'pecan-mcp[netcdf]', or "
+    "uvx --from 'pecan-mcp[netcdf]' pecan-mcp."
 )
 
 

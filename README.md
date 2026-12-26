@@ -1,12 +1,10 @@
 # pecan-mcp
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ankushkhakale/pecan-mcp/ci.yml?branch=main&label=CI)](https://github.com/ankushkhakale/pecan-mcp/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/pecan-mcp)](https://pypi.org/project/pecan-mcp/) [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE) [![MCP Protocol](https://img.shields.io/badge/MCP-Protocol-8A2BE2)](https://modelcontextprotocol.io/) [![Read-Only by Default](https://img.shields.io/badge/Read--Only-by%20Default-brightgreen)](#how-it-works)
+[![CI](https://img.shields.io/github/actions/workflow/status/ankushkhakale/pecan-mcp/ci.yml?branch=main&label=CI)](https://github.com/ankushkhakale/pecan-mcp/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/pecan-mcp)](https://pypi.org/project/pecan-mcp/) [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-Ask your IDE why a PEcAn run failed without opening five different files first.
+**pecan-mcp** is an independent community MCP server for the [PEcAn REST API](https://github.com/PecanProject/pecan/tree/develop/apps/api). It gives your MCP client tools to look up models and inputs, build configs with reference preflight checks, collect workflow diagnostic evidence, and sanity-check NetCDF outputs. It's **not an official PecanProject package**, and it's **read-only by default**.
 
-**pecan-mcp** is an independent community MCP server for the [PEcAn REST API](https://pecanproject.github.io/). It gives your AI client tools to look up models and inputs, build validated workflow configs, diagnose runs, and sanity-check NetCDF outputs. It's **not an official PecanProject package**, and it's **read-only by default**.
-
-## Why I Built This (and Who Actually Benefits)
+## Why I Built This
 
 Debugging a PEcAn run usually means bouncing between Swagger, BETY IDs, SSH or `docker exec`, `STATUS`, `pecan.xml`, `runs_manifest.csv`, `rabbitmq.out`, and a 500-line `workflow.Rout`. Then you do it again for the run that worked. That gets old fast.
 
@@ -14,8 +12,8 @@ The idea here is simple: collect the useful evidence in one place, then let your
 
 - **Modelers and grad students:** running PEcAn in Docker or on a lab server and wondering why a job failed? Ask for a diagnosis, or find inputs and posteriors for your site. Posterior searches filter by PFT or host, so start with the relevant PFT.
 - **Researchers designing the next run:** describe the model, site, PFTs and dates, then review a config with real IDs and preflight results. Check output time coverage, missing values and flatlines before treating a finished workflow as a useful result.
-- **PEcAn developers and contributors:** use `pecan_compare_workflows` for before/after config, stage, and file diffs. Run preflight checks from your IDE before submitting a configuration.
-- **AI coding agents:** get predictable results instead of tripping over empty-list 404s, strict pagination limits, missing API run rows, or XML declaration quirks. Diagnostics also flag the known `nc_varfile_mode` trap in `workflow.R`.
+- **PEcAn developers and contributors:** use `pecan_compare_workflows` for before/after differences in selected config fields, stage states, and filename sets. Run reference preflight checks from your IDE before submitting a configuration.
+- **AI coding agents:** handle empty-list 404s, strict pagination limits, missing API run rows, and XML declaration quirks consistently. Diagnostics also warn about the `nc_varfile_mode` issue in affected PEcAn deployments.
 
 > [!NOTE]
 > **Best fit:** a Docker or server-based PEcAn installation with its REST API running.
@@ -44,6 +42,12 @@ The CLI accepts `--transport stdio` or `--transport streamable-http`, plus `--ho
 ## Quickstart
 
 You need a running PEcAn REST API and Python **3.11+**. The default API address is `http://localhost:8001`. For the uv options, install [uv](https://docs.astral.sh/uv/getting-started/installation/). Git is only needed for source installs. uv can provision Python if needed.
+
+**Tested deployment:** a local Docker Compose stack whose API, Executor and SIPNET images record upstream PEcAn `develop` commit [`c15c509358ff9bad115d5f2ff54cf5ec02234899`](https://github.com/PecanProject/pecan/commit/c15c509358ff9bad115d5f2ff54cf5ec02234899) in their OCI revision labels. The stack uses `pecan/api:develop`, `pecan/executor:develop` and `pecan/model-sipnet-git:develop` with RabbitMQ and PostgreSQL/BETY. This identifies the tested image build, not today's mutable `develop` tags. Other PEcAn commits, releases and deployments are **unverified**.
+
+> **Trust boundary:** use trusted MCP clients only.<br>
+> Keep HTTP on loopback and use SSH for remote access. There is no MCP authentication.<br>
+> Read-only does not redact secrets from raw `pecan.xml` or logs.
 
 ### Option 1: Run from PyPI without cloning
 
@@ -96,8 +100,8 @@ Replace the workflow placeholders with IDs from your own PEcAn instance.
 
 1. "Is PEcAn reachable, and which models are available on the docker machine?"
 2. "Why did workflow `<workflow-id>` fail? Use `pecan_diagnose_workflow` once and show the config, manifest runs, failed stages, and relevant error lines."
-3. "Compare workflows `<id-a>` and `<id-b>` with `pecan_compare_workflows`. What changed in the config, stage states, and output files?"
-4. "Build a two-member SIPNET ensemble for `<site-id>` using PFT `temperate.deciduous`, meteorology input `<met-input-id>`, and dates 2004-01-01 to 2004-12-31. Return validated XML, explain any ambiguities, and don't submit it."
+3. "Compare workflows `<id-a>` and `<id-b>` with `pecan_compare_workflows`. What changed in the selected config fields, stage states, and filename sets?"
+4. "Build a two-member SIPNET ensemble for `<site-id>` using PFT `temperate.deciduous`, meteorology input `<met-input-id>`, and dates 2004-01-01 to 2004-12-31. Return XML with reference preflight results, explain any ambiguities, and don't submit it."
 5. "Inspect `<path-to-output.nc>`. Does the time axis cover the expected period, and do NPP or other outputs contain missing values, infinities, all zeros, or flatlines?"
 6. "Wait up to five minutes for workflow `<workflow-id>` with `pecan_wait_for_workflow`. Tell me whether it finished, failed, or is still running, then use the diagnosis to explain what I should check before trusting the results."
 
@@ -410,13 +414,21 @@ The result contains `workflow_id`, an `outcome` of `finished`, `error`, or `time
 
 | Tool | What it does |
 | --- | --- |
-| `pecan_diagnose_workflow` | Collect metadata, STATUS, config summary, API/manifest runs, files, and log errors in one call. |
-| `pecan_compare_workflows` | Diagnose two workflows concurrently and compare config, stage states, and files. |
+| `pecan_diagnose_workflow` | Return a bounded workflow-level diagnostic report with metadata, STATUS, selected config fields, API/manifest runs, files, and log excerpts. |
+| `pecan_compare_workflows` | Diagnose two workflows concurrently and compare selected config fields, stage states, and filename sets. |
 | `pecan_inspect_netcdf_output` | Inspect a local or API run-output NetCDF file for dimensions, CF time coverage, variable statistics, and sanity flags. Requires the `netcdf` extra. |
 
 Diagnosis reads listed `pecan.xml` and `runs_manifest.csv` files automatically. If the API has zero runs but the manifest lists two, the report keeps `run_count: 0` and gives you `manifest_run_count: 2` with an explanation. It doesn't pretend the database contains rows that aren't there.
 
+Diagnosis is bounded, not a complete investigation:
+
+- API run retrieval covers the **first 50 rows**, with a note when more may exist.
+- Automatic log inspection covers workflow-level **`workflow.Rout` and `rabbitmq.out`** only, not individual run logs. Error extraction searches only the returned tails.
+- Each text download is capped at **1 MiB**. Larger logs return a size notice, not a tail. Missing evidence stays in `notes`, and empty `error_lines` does not prove the full logs contain no errors.
+
 The config summary selects model, site, PFT, ensemble, date, host, and `nc_varfile_mode` settings without returning database credentials. Comparison returns `workflow_a`, `workflow_b`, `config_diffs`, `stage_diffs`, `file_diffs`, and partial-error `notes`. A blank-stage ERROR stays an error, not a guessed stage name. Different timestamps alone aren't a stage-state difference.
+
+`config_diffs` covers only those selected summary fields. `file_diffs` compares filename sets, not file contents, checksums or NetCDF values. It is not a full configuration or output-data diff.
 
 NetCDF inspection takes either `run_id` plus `filename`, or `file_path`, never both. Local paths refer to the MCP server's filesystem. The default file cap is **10 MiB**, separate from the text-file limits. The report includes per-variable NaN and infinity counts, finite-value statistics, zero fractions and constant detection. It reads files without changing them or submitting anything.
 
@@ -429,10 +441,14 @@ Inspection also caps decoded numeric data at **128 MiB** and bounds metadata val
 | Tool | Mode | What it does |
 | --- | --- | --- |
 | `pecan_build_workflow_config` | Read-only | Resolve model, site, PFT and meteorology references, generate JSON or XML, and run live preflight checks. Never submits. |
-| `pecan_validate_workflow_config` | Read-only | Check a JSON object, raw XML, or server-local `.xml` file against live model, site, PFT, and meteorology records. |
-| `pecan_submit_workflow` | Write-guarded | Validate and submit a JSON object only when `PECAN_ALLOW_WRITES=true`. |
+| `pecan_validate_workflow_config` | Read-only | Reference preflight for a JSON object, raw XML, or server-local `.xml` file against live model, site, PFT, and meteorology records. |
+| `pecan_submit_workflow` | Write-guarded | Run reference preflight and submit a JSON object only when `PECAN_ALLOW_WRITES=true`. |
 
-Preflight reports missing XML declarations and the known `nc_varfile_mode` issue. It isn't a promise that the whole workflow will succeed. XML paths refer to the MCP server's filesystem, which may not be your workstation. Submission accepts JSON objects only, not XML strings or paths.
+`pecan_validate_workflow_config` checks that model, site and PFT references exist and that the meteorology input appears among inputs compatible with the model and site. `valid: true` means those reference checks passed, not that PEcAn has validated the whole configuration.
+
+It does **not** validate the full PEcAn schema, dates or their order, ensemble settings, PFT/model-type compatibility, host installation or executable availability, or meteorology time coverage. The config builder adds date, ensemble-size and model-type-aware PFT checks, but arbitrary configs sent directly to preflight or submission do not receive those builder checks.
+
+Preflight warns about missing XML declarations and the `nc_varfile_mode` issue in affected PEcAn deployments. **Warnings do not block submission**, including the `nc_varfile_mode` warning. XML paths refer to the MCP server's filesystem, which may not be your workstation. Submission accepts JSON objects only, not XML strings or paths.
 
 Config generation accepts a model ID or exact name, a site ID or exact name, PFT names, and dates in `YYYY-MM-DD` or `YYYY/MM/DD` format. Installed models on `host_name` can disambiguate revisions. PFT names are matched within the resolved model type, so a same-named MAAT PFT won't get picked for SIPNET. Meteorology is selected only when unambiguous, with a unique matching host preferred. Otherwise you get candidates in `ambiguities`, not a random pick.
 

@@ -192,8 +192,9 @@ def extract_config_summary(text: str) -> dict[str, Any]:
             pending.extend(reversed(item))
     if nc_present:
         notes.append(
-            "nc_varfile_mode is present: the deployed workflow.R has a known "
-            "nc_varfile_mode variable reference bug. Remove this option before submission."
+            "nc_varfile_mode is present: affected PEcAn deployments have a known "
+            "workflow.R nc_varfile_mode variable reference bug. Check your PEcAn "
+            "version and remove this option before submission if affected."
         )
 
     return {
